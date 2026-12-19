@@ -2,7 +2,7 @@
 
 Hana server 的 Android/arm64 引擎构建：把 ubuntu-base、Node 与 Hana server 组装成 `rootfs.payload`（gzip tar，顶层 `ubuntu/`），交给 `hana-go-app`（打进 APK 或走 release asset）。
 
-状态（2026-12-19）：手工流程已在 arm64 真机验证（记录见 `hana-go-core` 的 `docs/milestones/M1-shell.md`）；本仓脚本是这套流程的提取与去本机化。**CI 已配**：`.github/workflows/build-rootfs.yml`（手动触发，`ubuntu-24.04-arm`）从 `liliMozi/openhanako` 源码构建 Hana server，再打成 `rootfs-arm64.payload` 传 artifact；定时（每日）尚未启用，等首次跑绿后再说。
+状态（2026-12-19）：手工流程已在 arm64 真机验证（记录见 `hana-go-core` 的 `docs/milestones/M1-shell.md`）；本仓脚本是这套流程的提取与去本机化。**CI 已配且首跑绿**：`.github/workflows/build-rootfs.yml`（手动触发 `workflow_dispatch`，`ubuntu-24.04-arm`）从 `liliMozi/openhanako` 源码（`main` 快照 `9a6cabf`）构建 Hana server，再打成 `rootfs-arm64.payload` 传 artifact（run `50504404506`，约 2 分 15 秒，artifact 219.0 MB；服务端自报 version `0.450.0`）。**CI 产物尚未在真机/VM 回归，未替换 `hana-go-app` release 上的 1.5.118-beta payload**；每日定时未启。
 
 ## 目录
 
@@ -40,7 +40,7 @@ python3 scripts/sanitize_payload.py in.payload out.payload --platform-arch linux
 
 ## 版本约定
 
-配套的 Hana 内核版本写在 App 版本串末尾（`hana-go-core` ADR-0014，如 `0.2.0-alpha-1.5.118-beta`）。本仓当前目标：Hana server **1.5.118-beta**、Node **24.23.0**、ubuntu-base **24.04.3**。
+配套的 Hana 内核版本写在 App 版本串末尾（`hana-go-core` ADR-0014，如 `0.2.0-alpha-1.5.118-beta`）。手工路径的目标：Hana server **1.5.118-beta**、Node **24.23.0**、ubuntu-base **24.04.3**；CI 跟上游 `main` 快照（当前 `0.450.0`）。
 
 ## 许可
 

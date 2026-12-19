@@ -1,10 +1,10 @@
 # 引擎构建流水线（rootfs.payload）
 
-2026-12-19。手工流程在 arm64 真机上验证过（记录：`hana-go-core/docs/milestones/M1-shell.md` 12-19 节）；本仓脚本是这套流程的提取与去本机化，CI 还没配。
+2026-12-19。手工流程在 arm64 真机上验证过（记录：`hana-go-core/docs/milestones/M1-shell.md` 12-19 节）；本仓脚本是这套流程的提取与去本机化。CI 已配（`workflow_dispatch`，首跑绿，见下「从 openhanako 源码构建」；每日定时未启）。
 
 ## 产出
 
-- `rootfs-arm64.payload`：gzip tar，顶层 `ubuntu/`。App 首次启动解压到 `files/runtime`，经 PRoot 以 `-0` 当根文件系统。实测约 355.96 MB（每次构建的 mtime 不同，字节数会有几 KB 浮动；早先手工产物 355,964,878 B）。
+- `rootfs-arm64.payload`：gzip tar，顶层 `ubuntu/`。App 首次启动解压到 `files/runtime`，经 PRoot 以 `-0` 当根文件系统。手工 1.5.118-beta 产物实测约 355.96 MB（每次构建的 mtime 不同，字节数会有几 KB 浮动；早先手工产物 355,964,878 B）；CI 的 0.450.0 快照产物 219.9 MB（见下首跑记录）。
 - 放置：
   1. `hana-go-app` 的 release asset（当前 `v0.1.0-m1` 的 `rootfs-arm64.payload`，CI 的 `build-apk.yml` 会取它）
   2. 或本地放进 `hana-go-app/app/src/main/assets/runtime/rootfs.payload`（gitignore，不入库；改完先 `gradlew clean` 再打包，否则旧 payload 字节留在 zip 里会让 APK 涨到 801 MB）
@@ -87,10 +87,12 @@ python3 scripts/sanitize_payload.py in.payload out.payload --platform-arch linux
 5. `python3 scripts/build_rootfs.py --server vendor/openhanako/dist-server/linux-arm64 ...`：默认 `--skip-top node,hana-server.exe,hana-server,hana` 跳过服务端树自带的 Node 运行时（约 120 MB，与 `/opt/node` 重复）与 shell 包装脚本；workflow 从 `dist-server/linux-arm64/package.json` 取 `--version`（除非手动传 `hana_version`），从 seed manifest 取 server sha256 作 `--sha256`（取不到就失败，不静默留空）。
 6. 上传 artifact `rootfs-arm64-payload`（含 `.sha256`）。
 
+首跑（2026-12-19，run `50504404506`，提交 `307dec3`）：全绿，约 2 分 15 秒。版本 `0.450.0`、server sha256 `2e588b96…4109`（seed manifest）、payload 219,877,321 B（artifact 219,011,039 B）；服务端条目 13148 个（比手工 win 树 36528 少，因为 `build-server.mjs` 做了 nft 裁剪 + 平台清理）；日志确认 `desktop/dist-renderer/`、`plugins/`、`skills2set/` 都拷进了服务端，`node`/`hana`/`hana-server` 被 `--skip-top` 跳过，better-sqlite3 / jieba / anydoc 的 arm64 运行时冒烟通过。
+
 注意：
 
 - 不要用 `npm run build:server:open`：open composition 不挂 `/api/cards`、`/api/avatar`、`/api/character-cards`、`/api/desk`、`/api/diary` 与内置媒体适配器，也不带 `/mobile/` 静态树；hana-go 的 show_card 表面与 M1 回退靠 full composition。
-- 公开仓库的 `main` 是快照（当前仍为 `9a6cabf`，`package.json` 的 version 是 `0.450.0`；不止一个 release tag 指向同一提交）；Hana 的 release 说明也写明 GitHub 自动生成的源码归档是历史公开仓库快照，未必与该次安装包逐字对应。因此 CI 产物与官方 1.5.118-beta 的 win32-x64 产物**不保证字节一致或行为完全一致**，换 release asset 前先在真机/VM 回归。
+- 公开仓库的 `main` 是快照（当前仍为 `9a6cabf`，`package.json` 的 version 是 `0.450.0`；不止一个 release tag 指向同一提交）；Hana 的 release 说明也写明 GitHub 自动生成的源码归档是历史公开仓库快照，未必与该次安装包逐字对应。因此 CI 产物与官方 1.5.118-beta 的 win32-x64 产物**不保证字节一致或行为完全一致**（例如依赖版本更旧：better-sqlite3 12.6.2、pi-* 0.80.3；上游 build-server 自带的 Node runtime 24.15.0，不进我们的 payload，`/opt/node` 仍用 24.23.0），换 release asset 前先在真机/VM 回归。
 
 ## 已知实测（2026-12-19，真机 BRE-AL80 / Android 12 / arm64-v8a）
 
@@ -103,6 +105,7 @@ python3 scripts/sanitize_payload.py in.payload out.payload --platform-arch linux
 
 ## 待做
 
-- **定时（每日）CI**：workflow 先只开 `workflow_dispatch`；首次跑绿并在设备上回归后，再加 `schedule` 与 release 上传。
+- **CI 产物回归**：首次产物（version 0.450.0，219.9 MB）未在 VM/真机验证；通过后才能替换 `hana-go-app` release 上的 rootfs-arm64.payload。
+- **定时（每日）CI**：workflow 先只开 `workflow_dispatch`；回归通过后再加 `schedule` 与 release 上传。
 - x86_64 的脚本化：M0 在雷电上手工做过一遍（同一套三步，对 `--os=linux --cpu=x64`），脚本没保存；x86_64 只用于 VM 测试台。
 - `node-pty` arm64 编译。
