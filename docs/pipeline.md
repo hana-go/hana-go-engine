@@ -76,6 +76,22 @@ python3 scripts/sanitize_payload.py in.payload out.payload --platform-arch linux
 
 上传为 `hana-go-app` 的 release asset（`rootfs-arm64.payload`），再由 app CI 取用，或本地放进 assets 后 `assembleDebug`。
 
+## 从 openhanako 源码构建（CI）
+
+`.github/workflows/build-rootfs.yml`（`workflow_dispatch`，`runs-on: ubuntu-24.04-arm`）不依赖本机已装的 Hana，直接从 `liliMozi/openhanako` 拉源码构建服务端树：
+
+1. checkout `liliMozi/openhanako`（`hana_ref` 输入，默认 `main`）到 `vendor/openhanako`。
+2. `npm ci`（`ELECTRON_SKIP_BINARY_DOWNLOAD=1`）、`npm run build:renderer` + `npm run build:theme`（产出 `desktop/dist-renderer`，full build 会把它作为 `/mobile/` 静态树复制进服务端）。
+3. `node scripts/build-server.mjs linux arm64`（full composition，含 `/api/cards` 等路由）。它最后的 seed 签名需要密钥：CI 现场用 `scripts/artifact-keygen.mjs` 生成一次性 keypair，配 `HANA_SIGN_KEY` / `HANA_SIGN_KEYSET`；seed 归档不随产物发布，只用其中的 `seed-train-linux-arm64.json` 取 server sha256。
+4. 下载两个输入（版本与 sha256 在 workflow 里钉死）：`ubuntu-base-24.04.3-base-arm64.tar.gz`（cdimage.ubuntu.com，sha256 `7b2dced6…b048`）、`node-v24.23.0-linux-arm64.tar.xz`（nodejs.org，sha256 `2887a787…7d7b`）。
+5. `python3 scripts/build_rootfs.py --server vendor/openhanako/dist-server/linux-arm64 ...`：默认 `--skip-top node,hana-server.exe,hana-server,hana` 跳过服务端树自带的 Node 运行时（约 120 MB，与 `/opt/node` 重复）与 shell 包装脚本；workflow 从 `dist-server/linux-arm64/package.json` 取 `--version`（除非手动传 `hana_version`），从 seed manifest 取 server sha256 作 `--sha256`（取不到就失败，不静默留空）。
+6. 上传 artifact `rootfs-arm64-payload`（含 `.sha256`）。
+
+注意：
+
+- 不要用 `npm run build:server:open`：open composition 不挂 `/api/cards`、`/api/avatar`、`/api/character-cards`、`/api/desk`、`/api/diary` 与内置媒体适配器，也不带 `/mobile/` 静态树；hana-go 的 show_card 表面与 M1 回退靠 full composition。
+- 公开仓库的 `main` 是快照（当前仍为 `9a6cabf`，`package.json` 的 version 是 `0.450.0`；不止一个 release tag 指向同一提交）；Hana 的 release 说明也写明 GitHub 自动生成的源码归档是历史公开仓库快照，未必与该次安装包逐字对应。因此 CI 产物与官方 1.5.118-beta 的 win32-x64 产物**不保证字节一致或行为完全一致**，换 release asset 前先在真机/VM 回归。
+
 ## 已知实测（2026-12-19，真机 BRE-AL80 / Android 12 / arm64-v8a）
 
 - rootfs.payload 356.0 MB；带它的 debug APK 448.3 MB。
@@ -87,6 +103,6 @@ python3 scripts/sanitize_payload.py in.payload out.payload --platform-arch linux
 
 ## 待做
 
-- **CI / 每日产物**：缺 Hana server 服务端树的稳定公开来源（Hana 的 GitHub release 只有桌面安装包，目前靠本机已装 Hana 的产物）。
+- **定时（每日）CI**：workflow 先只开 `workflow_dispatch`；首次跑绿并在设备上回归后，再加 `schedule` 与 release 上传。
 - x86_64 的脚本化：M0 在雷电上手工做过一遍（同一套三步，对 `--os=linux --cpu=x64`），脚本没保存；x86_64 只用于 VM 测试台。
 - `node-pty` arm64 编译。

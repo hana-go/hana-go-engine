@@ -123,6 +123,7 @@ def build(args):
     broken_hardlinks = []
     notes = []
     posix = os.name != "nt"
+    skip_top = {s.strip() for s in args.skip_top.split(",") if s.strip()}
     top = node_prefix(args.node).rstrip("/")
     prefix = top + "/"
 
@@ -212,8 +213,8 @@ def build(args):
                 rel = (rel_dir + "/" + fn) if rel_dir else fn
                 if rel == ".verified":
                     continue  # written below with sane values
-                if fn.lower() == "hana-server.exe":
-                    notes.append(f"skipped windows binary: {rel}")
+                if (rel_dir == "" and fn in skip_top) or fn.lower() == "hana-server.exe":
+                    notes.append(f"skipped: {rel}")
                     continue
                 full = os.path.join(dirpath, fn)
                 if os.path.islink(full):
@@ -275,6 +276,10 @@ def main():
                     help="HanaAgent Apache-2.0 license text to bundle at /opt/hana-server/LICENSE-HanaAgent "
                          "(default: licenses/HanaAgent-LICENSE.txt in this repo, if present)")
     ap.add_argument("--no-hana-license", action="store_true", help="do not bundle the license text")
+    ap.add_argument("--skip-top", default="node,hana-server.exe,hana-server,hana",
+                    help="comma separated top-level file names under --server to skip "
+                         "(default: node,hana-server.exe,hana-server,hana; the source-built server tree "
+                         "carries its own Node runtime and shell wrappers that the rootfs does not need)")
     args = ap.parse_args()
 
     validate_inputs(args)

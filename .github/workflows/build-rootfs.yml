@@ -1,0 +1,124 @@
+name: build-rootfs
+
+on:
+  workflow_dispatch:
+    inputs:
+      hana_ref:
+        description: "openhanako git ref (tag / branch / commit)"
+        required: false
+        default: "main"
+      hana_version:
+        description: ".verified version label (empty = read from built server package.json)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-rootfs-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rootfs-arm64:
+    # Public repos get free Linux arm64 hosted runners; building on arm64 avoids
+    # qemu: the Hana server build executes the target (arm64) Node runtime.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout hana-go-engine
+        uses: actions/checkout@v4
+
+      - name: Checkout openhanako (HanaAgent source)
+        uses: actions/checkout@v4
+        with:
+          repository: liliMozi/openhanako
+          ref: ${{ inputs.hana_ref }}
+          path: vendor/openhanako
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.23.0"
+
+      - name: Install openhanako dependencies
+        working-directory: vendor/openhanako
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm ci --no-audit --no-fund
+
+      - name: Build renderer assets (PWA / themes)
+        working-directory: vendor/openhanako
+        run: |
+          npm run build:renderer
+          npm run build:theme
+
+      - name: Build Hana server (full composition, linux-arm64)
+        working-directory: vendor/openhanako
+        run: |
+          # build-server.mjs signs its seed manifest; generate a throwaway keypair
+          # for this build (the seed artifact is not shipped, only the server tree).
+          node scripts/artifact-keygen.mjs --out "$RUNNER_TEMP/hana-sign.pem" > "$RUNNER_TEMP/keyset.json"
+          [ -s "$RUNNER_TEMP/hana-sign.pem" ] || { echo "artifact-keygen produced no key"; exit 1; }
+          jq -s '.' "$RUNNER_TEMP/keyset.json" > "$RUNNER_TEMP/keyset-array.json"
+          jq -e 'length > 0 and (.[0].keyId | type == "string") and (.[0].publicKey | type == "string")' "$RUNNER_TEMP/keyset-array.json" >/dev/null
+          HANA_SIGN_KEY="$RUNNER_TEMP/hana-sign.pem" \
+          HANA_SIGN_KEYSET="$RUNNER_TEMP/keyset-array.json" \
+            node scripts/build-server.mjs linux arm64
+          ls -la dist-server/linux-arm64 | sed -n '1,30p'
+
+      - name: Download rootfs inputs
+        run: |
+          mkdir -p raw
+          curl -fsSL --retry 3 -o raw/ubuntu-base-24.04.3-base-arm64.tar.gz \
+            https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-arm64.tar.gz
+          echo "7b2dced6dd56ad5e4a813fa25c8de307b655fdabc6ea9213175a92c48dabb048  raw/ubuntu-base-24.04.3-base-arm64.tar.gz" | sha256sum -c -
+          curl -fsSL --retry 3 -o raw/node-v24.23.0-linux-arm64.tar.xz \
+            https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.xz
+          echo "2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b  raw/node-v24.23.0-linux-arm64.tar.xz" | sha256sum -c -
+
+      - name: Build rootfs.payload
+        env:
+          HANA_VERSION: ${{ inputs.hana_version }}
+        run: |
+          SERVER=vendor/openhanako/dist-server/linux-arm64
+          VERSION="${HANA_VERSION:-}"
+          if [ -z "$VERSION" ]; then
+            VERSION=$(python3 -c "import json;print(json.load(open('$SERVER/package.json'))['version'])")
+          fi
+          SHA=$(python3 - <<'PY'
+          import glob, json
+          files = glob.glob("vendor/openhanako/dist-server-artifact/linux-arm64/seed-train-*.json")
+          sha = ""
+          if files:
+              j = json.load(open(files[0]))
+              sha = j.get("artifacts", {}).get("server", {}).get("linux-arm64", {}).get("sha256", "")
+          print(sha)
+          PY
+          )
+          echo "version=$VERSION sha256=$SHA"
+          [ -n "$VERSION" ] || { echo "server version missing"; exit 1; }
+          [ -n "$SHA" ] || { echo "seed manifest sha256 missing"; exit 1; }
+          python3 scripts/build_rootfs.py \
+            --base raw/ubuntu-base-24.04.3-base-arm64.tar.gz \
+            --node raw/node-v24.23.0-linux-arm64.tar.xz \
+            --server "$SERVER" \
+            --out out/rootfs-arm64.payload \
+            --version "$VERSION" \
+            --sha256 "$SHA" \
+            --platform-arch linux-arm64
+
+      - name: Checksum
+        run: |
+          (cd out && sha256sum rootfs-arm64.payload > rootfs-arm64.payload.sha256)
+          cat out/rootfs-arm64.payload.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rootfs-arm64-payload
+          path: |
+            out/rootfs-arm64.payload
+            out/rootfs-arm64.payload.sha256
+          if-no-files-found: error

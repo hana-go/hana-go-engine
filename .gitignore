@@ -1,6 +1,7 @@
 # 输入与产物（体积大，不入库）
 raw/
 out/
+vendor/
 *.payload
 *.tar
 *.tar.gz
